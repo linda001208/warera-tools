@@ -1,0 +1,31 @@
+# War Era 工具
+
+WarEra（https://app.warera.io）的页面辅助脚本，用 Tampermonkey 安装即可。
+
+功能：
+
+- 按当前废料价换算白～红各品质的拆解价
+- 每场战斗名次对应的奖励
+- 在战斗列表卡片底部直接标出该场回合池/战斗池的史诗、传说、神话门槛
+
+## 安装
+
+1. 浏览器先装好 Tampermonkey（篡改猴）扩展。
+2. 点开下面的脚本地址，在打开的页面里点「安装」或「更新」：
+
+   https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
+
+   国内网络如果打不开上面的地址，用镜像：
+
+   - https://gcore.jsdelivr.net/gh/linda001208/warera-tools@main/WarEra_ScrapArb.user.js
+   - https://testingcf.jsdelivr.net/gh/linda001208/warera-tools@main/WarEra_ScrapArb.user.js
+
+3. 打开游戏页面刷新一下，右下角会出现脚本面板。
+
+脚本里已写入自动更新地址，之后有新版本 Tampermonkey 会自动检查更新。
+
+## 浏览器扩展版
+
+也可以下载 zip，在扩展管理页开启开发者模式后加载解压目录，或直接安装：
+
+https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.zip
