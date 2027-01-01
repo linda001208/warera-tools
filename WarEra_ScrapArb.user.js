@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         War Era工具
 // @namespace    https://app.warera.io/
-// @version      2.3.0
-// @description  当前废料价对应白~红各品质拆解价，按输出能力与剩余时间优先推荐战斗场次，可屏蔽品质、检测/更新版本
+// @version      2.4.0
+// @description  废料价换算拆解价、实时市场行情与金/PP收益排行、按输出能力推荐战斗场次、品质屏蔽与版本更新
 // @updateURL    https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @downloadURL  https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @match        https://app.warera.io/*
@@ -19,7 +19,7 @@
   "use strict";
 
   var CHANNEL = "war-era-tool";
-  var VERSION = "2.3.0";
+  var VERSION = "2.4.0";
   var DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js";
   var PREF_KEY = "we-tool-prefs-v1";
 
@@ -69,6 +69,36 @@
     });
   }
 
+  /* ===================== 市场行情 / 配方（金/PP） ===================== */
+  // 原料：名称 + 每单位所需生产点数
+  var MARKET_RAW = {
+    grain: { cn: "谷物", pp: 1 },
+    livestock: { cn: "牲畜", pp: 20 },
+    limestone: { cn: "石灰石", pp: 1 },
+    fish: { cn: "鱼", pp: 40 },
+    iron: { cn: "铁", pp: 1 },
+    coca: { cn: "古柯", pp: 1 },
+    lead: { cn: "铅", pp: 1 },
+    petroleum: { cn: "石油", pp: 1 },
+    wood: { cn: "木材", pp: 1 }
+  };
+  // 加工品：配方 PP + 原料用量（与游戏内 productionPoints / productionNeeds 一致）
+  var MARKET_PRODUCTS = [
+    { code: "paper", cn: "纸", pp: 1, needs: { wood: 1 } },
+    { code: "lightAmmo", cn: "轻弹药", pp: 1, needs: { lead: 1 } },
+    { code: "ammo", cn: "普通弹药", pp: 4, needs: { lead: 4 } },
+    { code: "heavyAmmo", cn: "重弹药", pp: 16, needs: { lead: 16 } },
+    { code: "steel", cn: "钢", pp: 10, needs: { iron: 10 } },
+    { code: "concrete", cn: "混凝土", pp: 10, needs: { limestone: 10 } },
+    { code: "oil", cn: "油", pp: 1, needs: { petroleum: 1 } },
+    { code: "bread", cn: "面包", pp: 10, needs: { grain: 10 } },
+    { code: "steak", cn: "牛排", pp: 20, needs: { livestock: 1 } },
+    { code: "cookedFish", cn: "熟鱼", pp: 40, needs: { fish: 1 } },
+    { code: "cocain", cn: "古柯碱", pp: 200, needs: { coca: 200 } }
+  ];
+  var MARKET_CODES = ["scraps"].concat(Object.keys(MARKET_RAW)).concat(MARKET_PRODUCTS.map(function (p) { return p.code; }));
+  var LOOT_CD_MS = 60000;
+
   /* ===================== 偏好持久化 ===================== */
   function loadPrefs() {
     var p = {};
@@ -84,6 +114,7 @@
       autoInstall: state.autoInstall,
       updateUrl: state.updateUrl,
       scrapOpen: state.scrapOpen,
+      marketOpen: state.marketOpen,
       myDmg: state.myDmg,
       dmgRatio: state.dmgRatio,
       sort: state.sort,
@@ -122,6 +153,14 @@
     onlyEligible: prefs.onlyEligible === true,
     // 废料区是否展开（可独立收起）
     scrapOpen: prefs.scrapOpen !== false,
+    // 市场行情区
+    market: null,
+    marketAsOf: 0,
+    marketError: "",
+    marketOpen: prefs.marketOpen !== false,
+    // 战利品手动刷新冷却（毫秒时间戳）
+    lootNextAt: 0,
+    lootLoading: false,
     // 直接标注到游戏卡片
     overlay: prefs.overlay !== false,
     overlayPool: prefs.overlayPool === "battle" ? "battle" : "round",
@@ -220,6 +259,25 @@
     "#we-tool .scrap-hd .mini{background:#2a303b;border:1px solid #3d4350;color:#a9b0bd;border-radius:5px;padding:1px 6px;font-size:11px;cursor:pointer;line-height:1.35}",
     "#we-tool .scrap-hd .mini:hover{background:#363e4c}",
     "#we-tool .ctrl input[type=checkbox]{margin:0 2px 0 0;vertical-align:middle}",
+    /* 标题栏小按钮（战利品手动刷新等） */
+    "#we-tool .st .btn{background:#313642;border:1px solid #454b58;color:#e8e6e1;border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer}",
+    "#we-tool .st .btn:hover:not(:disabled){background:#3d4452}",
+    "#we-tool .st .btn:disabled{opacity:.5;cursor:not-allowed}",
+    /* 市场行情区 */
+    "#we-tool .market-hd{cursor:pointer}",
+    "#we-tool .market-hd.collapsed{margin-bottom:0}",
+    "#we-tool .market-hd .mini{background:#2a303b;border:1px solid #3d4350;color:#a9b0bd;border-radius:5px;padding:1px 6px;font-size:11px;cursor:pointer;line-height:1.35}",
+    "#we-tool .mklist{max-height:252px;overflow:auto}",
+    "#we-tool .mklist th{position:sticky;top:0;background:#20242c;z-index:1}",
+    "#we-tool .mklist td{font-variant-numeric:tabular-nums}",
+    "#we-tool .mkrk{display:inline-block;min-width:16px;color:#7d8593;font-size:10.5px}",
+    "#we-tool .mktag{display:inline-block;padding:0 4px;border-radius:4px;font-size:10px;font-weight:500;margin-left:2px}",
+    "#we-tool .mktag.raw{background:#233240;color:#9fc6e8}",
+    "#we-tool .mktag.prod{background:#33283f;color:#d0b0ef}",
+    "#we-tool .gpp{font-weight:700}",
+    "#we-tool .gpp.hi{color:#8fe6b8}",
+    "#we-tool .gpp.lo{color:#9aa2b1}",
+    "#we-tool .mkrow.top td{background:rgba(240,198,116,.06)}",
     "#we-tool .empty{color:#8b93a3;text-align:center;padding:16px 6px}",
     "#we-tool .hint{color:#7d8593;font-size:11px;line-height:1.5;margin-top:6px}",
     "#we-tool .err{color:#e08a5a;font-size:11px;margin-top:5px}",
@@ -267,6 +325,7 @@
       "</div>" +
       "<div class='qbar-host'></div>" +
       "<div class='sec scrap'></div>" +
+      "<div class='sec market'></div>" +
       "<div class='sec ranks'></div>" +
       "<div class='sec upd'></div>" +
       "<div class='err'></div>" +
@@ -320,6 +379,120 @@
     box.innerHTML = html;
   }
 
+  /* ===================== 区块 A2：市场行情 · 做什么最赚（金/PP） ===================== */
+  function fmtGold(v) {
+    if (v == null || !isFinite(v)) return "—";
+    return Math.abs(v) >= 100 ? v.toFixed(2) : v.toFixed(3);
+  }
+  function fmtAgoMs(ts) {
+    if (!ts) return "";
+    var s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 60) return s + "秒前";
+    return Math.round(s / 60) + "分前";
+  }
+  // 基准 1 PP 价值：取石灰石/铁/铅/木材（均 1 PP/个）买一价均值
+  function ppBaseline() {
+    var m = state.market;
+    if (!m) return null;
+    var sum = 0, n = 0;
+    ["limestone", "iron", "lead", "wood"].forEach(function (c) {
+      if (m[c] && m[c].bid != null) { sum += m[c].bid; n++; }
+    });
+    return n ? sum / n : null;
+  }
+  function calcMarketRows() {
+    var m = state.market;
+    if (!m) return [];
+    var rows = [];
+    Object.keys(MARKET_RAW).forEach(function (code) {
+      var meta = MARKET_RAW[code], p = m[code];
+      if (!p || p.bid == null) return;
+      rows.push({
+        code: code, cn: meta.cn, kind: "raw", bid: p.bid, ask: p.ask,
+        pp: meta.pp, cost: 0, net: p.bid, gpp: p.bid / meta.pp,
+        chainPP: meta.pp, chainGpp: p.bid / meta.pp, needTxt: ""
+      });
+    });
+    MARKET_PRODUCTS.forEach(function (def) {
+      var p = m[def.code];
+      if (!p || p.bid == null) return;
+      var cost = 0, chainPP = def.pp, ok = true, needTxt = [];
+      Object.keys(def.needs).forEach(function (ic) {
+        var q = def.needs[ic], ip = m[ic], rm = MARKET_RAW[ic];
+        needTxt.push(rm.cn + "×" + q);
+        if (!ip || ip.ask == null) { ok = false; return; }
+        cost += ip.ask * q;
+        chainPP += rm.pp * q;
+      });
+      if (!ok) return;
+      rows.push({
+        code: def.code, cn: def.cn, kind: "prod", bid: p.bid, ask: p.ask,
+        pp: def.pp, cost: cost, net: p.bid - cost, gpp: (p.bid - cost) / def.pp,
+        chainPP: chainPP, chainGpp: p.bid / chainPP, needTxt: needTxt.join(" + ")
+      });
+    });
+    rows.sort(function (a, b) { return b.gpp - a.gpp || b.chainGpp - a.chainGpp; });
+    return rows;
+  }
+  function renderMarket() {
+    if (!root) return;
+    var box = root.querySelector(".market");
+    if (!box) return;
+    var open = state.marketOpen;
+    var base = ppBaseline();
+    var head = "<div class='st market-hd" + (open ? "" : " collapsed") + "'>" +
+      "<button class='mini we-market-toggle' type='button' title='" + (open ? "收起行情区" : "展开行情区") + "'>" + (open ? "▾" : "▸") + "</button>" +
+      "<b>市场行情 · 做什么最赚（金/PP）</b>" +
+      (base != null ? "<span class='sub'>1 PP ≈ " + base.toFixed(4) + " 金</span>" : "") +
+      "<span class='sp'></span>" +
+      (state.market ? "<span class='sub'>行情 " + fmtAgoMs(state.marketAsOf) + "</span>" : "") + "</div>";
+    if (!open) { box.innerHTML = head; return; }
+    if (state.marketError) {
+      box.innerHTML = head + "<div class='err'>行情读取失败：" + esc(state.marketError) + "（点右上「刷新」重试）</div>";
+      return;
+    }
+    if (!state.market) {
+      box.innerHTML = head + "<div class='empty'>" + (state.loading ? "读取市场行情…" : "暂无行情，点右上「刷新」") + "</div>";
+      return;
+    }
+    var rows = calcMarketRows();
+    if (!rows.length) {
+      box.innerHTML = head + "<div class='empty'>行情里没有可用的买卖挂单（可能市场暂无订单）</div>";
+      return;
+    }
+    var html = head +
+      "<div class='hint' style='margin:0 0 6px'>即时成交口径：成品按<b>买一价</b>卖出、原料按<b>卖一价</b>买入；净赚 = 卖价 − 原料成本；<b>金/PP</b> = 净赚 ÷ 加工PP（原料为 卖价 ÷ PP）；<b>整链金/PP</b> = 卖价 ÷ (加工PP + 自产原料PP)。未计战略加成、矿脉、税与固定成本。</div>" +
+      "<div class='mklist'><table><thead><tr><th>物品</th><th title='成品/原料都取买一价（即时卖出）'>卖价</th>" +
+      "<th title='按原料卖一价计算的成本'>料本</th><th>净赚</th><th title='该物品配方消耗的 PP'>加工PP</th>" +
+      "<th title='净赚 ÷ 加工PP'>金/PP</th><th title='卖价 ÷ (加工PP + 自产原料PP)'>整链金/PP</th></tr></thead><tbody>";
+    rows.forEach(function (r, i) {
+      var hi = base != null && r.gpp >= base;
+      var tip = r.kind === "raw"
+        ? r.cn + "（原料，每单位 " + r.pp + " PP）· 买一价 " + fmtGold(r.bid) +
+          (r.ask != null ? " · 卖一价 " + fmtGold(r.ask) : "") + " · 卖价 ÷ PP = " + r.gpp.toFixed(4)
+        : r.cn + "（加工 " + r.pp + " PP，需 " + r.needTxt + "）· 买一价 " + fmtGold(r.bid) +
+          " · 原料成本 " + fmtGold(r.cost) + " · 净赚 " + fmtGold(r.net) +
+          " · 金/PP " + r.gpp.toFixed(4) + " · 整链 " + r.chainPP + " PP → " + r.chainGpp.toFixed(4);
+      html += "<tr class='mkrow" + (i < 3 ? " top" : "") + "' title='" + esc(tip) + "'>" +
+        "<td><span class='mkrk'>" + (i + 1) + "</span><b>" + r.cn + "</b>" +
+        "<span class='mktag " + r.kind + "'>" + (r.kind === "raw" ? "原料" : "加工") + "</span></td>" +
+        "<td>" + fmtGold(r.bid) + "</td>" +
+        "<td>" + (r.kind === "prod" ? fmtGold(r.cost) : "—") + "</td>" +
+        "<td>" + fmtGold(r.net) + "</td>" +
+        "<td>" + r.pp + "</td>" +
+        "<td class='gpp " + (hi ? "hi" : "lo") + "'>" + r.gpp.toFixed(4) + "</td>" +
+        "<td>" + r.chainGpp.toFixed(4) + "</td></tr>";
+    });
+    html += "</tbody></table></div>";
+    var bestProd = rows.filter(function (r) { return r.kind === "prod"; })[0];
+    var bestRaw = rows.filter(function (r) { return r.kind === "raw"; })[0];
+    var sum = ["综合最赚：" + rows.slice(0, 3).map(function (r) { return r.cn + " " + r.gpp.toFixed(4); }).join("、")];
+    if (bestProd) sum.push("加工品第一：<b>" + bestProd.cn + "</b> " + bestProd.gpp.toFixed(4));
+    if (bestRaw) sum.push("原料第一：<b>" + bestRaw.cn + "</b> " + bestRaw.gpp.toFixed(4));
+    html += "<div class='hint'>" + sum.join(" · ") + "。行内更多数据（配方、卖一价、整链 PP 等）可悬停查看。</div>";
+    box.innerHTML = html;
+  }
+
   /* ===================== 区块 B：每场战斗 名次→奖励 ===================== */
   function battleCards() {
     var d = state.loot;
@@ -360,11 +533,34 @@
     });
     return cards;
   }
+  function lootCooldownLeft() {
+    return Math.max(0, Math.ceil((state.lootNextAt - Date.now()) / 1000));
+  }
+  function lootBtnState() {
+    if (state.lootLoading) return { text: "刷新中…", disabled: true };
+    var left = lootCooldownLeft();
+    if (left > 0) return { text: "冷却 " + left + "s", disabled: true };
+    return { text: "刷新战利品", disabled: false };
+  }
+  function lootBtnHtml() {
+    var b = lootBtnState();
+    return "<button class='btn we-lootrefresh' type='button'" + (b.disabled ? " disabled" : "") +
+      " title='手动刷新战利品快照与门槛（冷却 60 秒）'>" + b.text + "</button>";
+  }
+  function updateLootBtn() {
+    if (!root) return;
+    var btn = root.querySelector(".we-lootrefresh");
+    if (!btn) return;
+    var b = lootBtnState();
+    if (btn.textContent !== b.text) btn.textContent = b.text;
+    if (btn.disabled !== b.disabled) btn.disabled = b.disabled;
+  }
   function renderRanks() {
     if (!root) return;
     var box = root.querySelector(".ranks");
     var head = "<div class='st'><b>各场战斗 · 名次 → 奖励</b><span class='sp'></span>" +
-      "<span class='sub'>" + (state.loot ? "快照 " + fmtAge(state.loot.as_of) : "读取中…") + "</span></div>";
+      "<span class='sub'>" + (state.loot ? "快照 " + fmtAge(state.loot.as_of) : (state.lootLoading ? "读取中…" : "暂无快照")) + "</span>" +
+      lootBtnHtml() + "</div>";
 
     var ratioOpts = [0.5, 0.6, 0.7, 0.8].map(function (r) {
       var v = Math.round(r * 100);
@@ -622,6 +818,7 @@
     renderMeta();
     renderQbar();
     renderScrap();
+    renderMarket();
     renderRanks();
     renderUpdate();
   }
@@ -840,15 +1037,27 @@
       }
     });
   }
-  function fetchScrapPrice() {
-    var q = encodeURIComponent(JSON.stringify({ itemCodes: ["scraps"], limit: 1 }));
+  function fetchMarket() {
+    var q = encodeURIComponent(JSON.stringify({ itemCodes: MARKET_CODES, limit: 1 }));
     return httpGetJson("https://api2.warera.io/trpc/tradingOrder.getTopOrdersPerItemCode?input=" + q)
       .then(function (j) {
-        var s = j && j.result && j.result.data && j.result.data.scraps;
-        var buy = s && s.buyOrders && s.buyOrders[0] ? s.buyOrders[0].price : 0;
-        var sell = s && s.sellOrders && s.sellOrders[0] ? s.sellOrders[0].price : buy;
-        state.scrapBuy = buy || 0;
-        state.scrapSell = sell || 0;
+        var data = j && j.result && j.result.data;
+        if (!data) throw new Error("无行情数据");
+        var prices = {};
+        MARKET_CODES.forEach(function (code) {
+          var o = data[code] || {};
+          var bid = o.buyOrders && o.buyOrders[0] ? o.buyOrders[0].price : null;
+          var ask = o.sellOrders && o.sellOrders[0] ? o.sellOrders[0].price : null;
+          prices[code] = { bid: bid, ask: ask };
+        });
+        state.market = prices;
+        state.marketAsOf = Date.now();
+        state.marketError = "";
+        var sc = prices.scraps || {};
+        if (sc.bid != null || sc.ask != null) {
+          state.scrapBuy = sc.bid || 0;
+          state.scrapSell = sc.ask || sc.bid || 0;
+        }
       });
   }
   function fetchLoot() {
@@ -859,16 +1068,49 @@
         state.lootError = "";
       });
   }
-  function refresh() {
+  // 战利品区手动刷新（冷却 60 秒）
+  function manualLootRefresh() {
+    if (state.lootLoading || lootCooldownLeft() > 0) return;
+    state.lootNextAt = Date.now() + LOOT_CD_MS;
+    state.lootLoading = true;
+    state.lootError = "";
+    renderRanks();
+    updateLootBtn();
+    fetchLoot().then(function () {
+      state.lootLoading = false;
+      renderRanks();
+      updateLootBtn();
+      scheduleOverlay();
+    }).catch(function (e) {
+      state.lootLoading = false;
+      state.lootError = e.message;
+      renderRanks();
+      updateLootBtn();
+    });
+  }
+  function refresh(opts) {
     if (state.loading) return;
+    var manual = !!(opts && opts.manual === true);
+    var doLoot = true;
+    if (manual) {
+      if (lootCooldownLeft() > 0 || state.lootLoading) doLoot = false;
+      else state.lootNextAt = Date.now() + LOOT_CD_MS;
+    }
+    if (state.lootLoading) doLoot = false;
     state.loading = true;
     render();
-    Promise.all([
-      fetchScrapPrice().catch(function (e) { state.loadErr = "废料价：" + e.message; }),
-      fetchLoot().catch(function (e) { state.lootError = e.message; })
-    ]).then(function () {
+    var jobs = [
+      fetchMarket().catch(function (e) {
+        state.marketError = e.message;
+        state.loadErr = "行情：" + e.message;
+      })
+    ];
+    if (doLoot) {
+      jobs.push(fetchLoot().catch(function (e) { state.lootError = e.message; }));
+    }
+    Promise.all(jobs).then(function () {
       state.loading = false;
-      if (!state.lootError && state.scrapBuy > 0) state.loadErr = "";
+      if (!state.lootError && !state.marketError && state.scrapBuy > 0) state.loadErr = "";
       render();
       scheduleOverlay();
     });
@@ -925,7 +1167,7 @@
       render();
       r.querySelector(".upd").scrollIntoView({ block: "nearest" });
     });
-    r.querySelector(".we-refresh").addEventListener("click", refresh);
+    r.querySelector(".we-refresh").addEventListener("click", function () { refresh({ manual: true }); });
     r.querySelector(".we-ov-toggle").addEventListener("change", function (e) {
       state.overlay = e.target.checked;
       savePrefs();
@@ -973,6 +1215,19 @@
       state.scrapOpen = !state.scrapOpen;
       savePrefs();
       renderScrap();
+    });
+    // 市场行情区单独收起/展开
+    r.querySelector(".market").addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || !t.closest || !t.closest(".market-hd")) return;
+      state.marketOpen = !state.marketOpen;
+      savePrefs();
+      renderMarket();
+    });
+    // 战利品手动刷新（60 秒冷却）
+    r.querySelector(".ranks").addEventListener("click", function (e) {
+      var t = e.target;
+      if (t && t.closest && t.closest(".we-lootrefresh")) manualLootRefresh();
     });
     r.querySelector(".ranks").addEventListener("change", function (e) {
       var t = e.target;
@@ -1038,6 +1293,8 @@
   refresh();
   watchDom();
   setInterval(refresh, 180000);
+  // 战利品刷新按钮冷却倒计时
+  setInterval(updateLootBtn, 1000);
   // 自动版本检查：启动后 6 秒首次检测，之后每 30 分钟
   if (state.autoCheck) {
     setTimeout(function () { if (state.autoCheck) checkUpdate(true); }, 6000);
