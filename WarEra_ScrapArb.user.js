@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         War Era工具
 // @namespace    https://app.warera.io/
-// @version      2.1.3
-// @description  当前废料价对应白~红各品质拆解价，以及每场战斗名次→奖励
+// @version      2.2.0
+// @description  当前废料价对应白~红各品质拆解价，每场战斗名次→奖励，可屏蔽品质并检测/更新版本
 // @updateURL    https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @downloadURL  https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @match        https://app.warera.io/*
@@ -10,6 +10,8 @@
 // @grant        GM_xmlhttpRequest
 // @connect      warera.unikhorne.dev
 // @connect      api2.warera.io
+// @connect      raw.githubusercontent.com
+// @connect      127.0.0.1
 // @noframes
 // ==/UserScript==
 
@@ -17,6 +19,9 @@
   "use strict";
 
   var CHANNEL = "war-era-tool";
+  var VERSION = "2.2.0";
+  var DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js";
+  var PREF_KEY = "we-tool-prefs-v1";
 
   /* ===================== 品质定义（白→红） ===================== */
   var QUALITY = [
@@ -64,7 +69,32 @@
     });
   }
 
+  /* ===================== 偏好持久化 ===================== */
+  function loadPrefs() {
+    var p = {};
+    try { p = JSON.parse(localStorage.getItem(PREF_KEY) || "{}") || {}; } catch (e) {}
+    return p;
+  }
+  function savePrefs() {
+    var p = {
+      visTiers: state.visTiers,
+      overlay: state.overlay,
+      overlayPool: state.overlayPool,
+      autoCheck: state.autoCheck,
+      autoInstall: state.autoInstall,
+      updateUrl: state.updateUrl
+    };
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch (e) {}
+  }
+
   /* ===================== 状态 ===================== */
+  var prefs = loadPrefs();
+  function validTiers(arr) {
+    if (!Array.isArray(arr) || !arr.length) return [4, 5, 6];
+    var out = [];
+    arr.forEach(function (t) { t = parseInt(t, 10); if (t >= 1 && t <= 6 && out.indexOf(t) < 0) out.push(t); });
+    return out.length ? out.sort(function (a, b) { return a - b; }) : [4, 5, 6];
+  }
   var state = {
     scrapBuy: 0,
     scrapSell: 0,
@@ -74,18 +104,25 @@
     loadErr: "",
     loading: false,
     open: true,
+    // 显示/屏蔽品质（可见品质集合；未包含即屏蔽）
+    visTiers: validTiers(prefs.visTiers),
     // 名次→奖励 控件
-    minTier: 4,
     pool: "all",
     sort: "need",
     perPool: 6,
     maxBattles: 12,
     // 直接标注到游戏卡片
-    overlay: true,
-    overlayPool: "round",
+    overlay: prefs.overlay !== false,
+    overlayPool: prefs.overlayPool === "battle" ? "battle" : "round",
     injectedCount: 0,
-    matchedCount: 0
+    matchedCount: 0,
+    // 版本更新
+    updateUrl: (typeof prefs.updateUrl === "string" && prefs.updateUrl) ? prefs.updateUrl : DEFAULT_UPDATE_URL,
+    autoCheck: prefs.autoCheck !== false,
+    autoInstall: prefs.autoInstall === true,
+    upd: { status: "idle", latest: "", checkedAt: 0, error: "", hasNew: false, note: "" }
   };
+  function tierVisible(t) { return state.visTiers.indexOf(t || 1) >= 0; }
 
   function send(type, payload) {
     window.postMessage({ channel: CHANNEL, from: "content", type: type, payload: payload }, "*");
@@ -102,11 +139,12 @@
     "#we-tool .hd .sp{flex:1}",
     "#we-tool .hd .btn{background:#313642;border:1px solid #454b58;color:#e8e6e1;border-radius:6px;padding:3px 9px;font-size:12px;cursor:pointer}",
     "#we-tool .hd .btn:hover{background:#3d4452}",
+    "#we-tool .hd .btn.new{background:#7a3324;border-color:#c05a3e;color:#ffe3d4;font-weight:600}",
     "#we-tool .bd{padding:10px 12px;max-height:min(76vh,calc(100vh - 96px));overflow:auto}",
     "#we-tool .meta{display:flex;flex-wrap:wrap;gap:5px 12px;font-size:12px;color:#a9b0bd;margin-bottom:10px}",
     "#we-tool .meta b{color:#f0c674;font-weight:600}",
     "#we-tool .sec{margin:0 0 10px;padding:9px 10px;background:#20242c;border:1px solid #2f3542;border-radius:8px}",
-    "#we-tool .st{display:flex;align-items:center;gap:8px;margin-bottom:7px}",
+    "#we-tool .st{display:flex;align-items:center;gap:8px;margin-bottom:7px;flex-wrap:wrap}",
     "#we-tool .st>b{color:#f0c674;font-weight:600;font-size:13px}",
     "#we-tool .st .sp{flex:1}",
     "#we-tool .st .sub{color:#8b93a3;font-size:11px}",
@@ -120,8 +158,30 @@
     "#we-tool .gold{color:#f0c674;font-weight:600}",
     "#we-tool .ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;margin-bottom:8px;font-size:11.5px;color:#a9b0bd}",
     "#we-tool .ctrl label{display:inline-flex;align-items:center;gap:4px}",
-    "#we-tool .ctrl select,.we-tool .ctrl input{background:#262a32;border:1px solid #3d4350;color:#e8e6e1;border-radius:5px;padding:2px 5px;font-size:11.5px}",
+    "#we-tool .ctrl select,#we-tool .ctrl input{background:#262a32;border:1px solid #3d4350;color:#e8e6e1;border-radius:5px;padding:2px 5px;font-size:11.5px}",
     "#we-tool .ctrl input[type=number]{width:52px}",
+    /* 品质屏蔽条 */
+    "#we-tool .qbar{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:6px 0 2px}",
+    "#we-tool .qbar .lb{font-size:11.5px;color:#a9b0bd;margin-right:2px}",
+    "#we-tool .qchip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:11px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid #454b58;background:#262b34;color:#e8e6e1;user-select:none}",
+    "#we-tool .qchip .dot{width:8px;height:8px;border-radius:50%;display:inline-block;box-shadow:0 0 0 1px rgba(255,255,255,.25)}",
+    "#we-tool .qchip.off{opacity:.32;filter:grayscale(.85);text-decoration:line-through}",
+    "#we-tool .qbar .mini{background:#2a303b;border:1px solid #3d4350;color:#a9b0bd;border-radius:5px;padding:2px 6px;font-size:11px;cursor:pointer}",
+    "#we-tool .qbar .mini:hover{background:#363e4c}",
+    /* 版本更新区 */
+    "#we-tool .ubar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;color:#a9b0bd}",
+    "#we-tool .ubar .btn{background:#313642;border:1px solid #454b58;color:#e8e6e1;border-radius:5px;padding:3px 9px;font-size:11.5px;cursor:pointer}",
+    "#we-tool .ubar .btn:hover{background:#3d4452}",
+    "#we-tool .ubar .btn.go{background:#2f6b4b;border-color:#3f9468;color:#eafff3;font-weight:600}",
+    "#we-tool .ubar .btn:disabled{opacity:.45;cursor:not-allowed}",
+    "#we-tool .ubar .ver{color:#e8e6e1;font-weight:600}",
+    "#we-tool .ubar .ok{color:#7fe0b0}",
+    "#we-tool .ubar .new{color:#f0c674;font-weight:600}",
+    "#we-tool .uchk{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:7px;font-size:11.5px;color:#a9b0bd}",
+    "#we-tool .uchk label{display:inline-flex;align-items:center;gap:4px;cursor:pointer}",
+    "#we-tool .usrc{display:flex;align-items:center;gap:5px;margin-top:7px;font-size:11px;color:#8b93a3}",
+    "#we-tool .usrc input{flex:1;min-width:0;background:#262a32;border:1px solid #3d4350;color:#c8ccd4;border-radius:5px;padding:2px 6px;font-size:11px}",
+    "#we-tool .usrc button{background:#2a303b;border:1px solid #3d4350;color:#a9b0bd;border-radius:5px;padding:2px 6px;font-size:11px;cursor:pointer}",
     "#we-tool .rlist{display:flex;flex-direction:column;gap:7px;max-height:440px;overflow:auto}",
     "#we-tool .bcard{background:#181b21;border:1px solid #313642;border-radius:8px;padding:7px 9px}",
     "#we-tool .bhd{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#e8e6e1;margin-bottom:5px;flex-wrap:wrap}",
@@ -150,17 +210,31 @@
     ".we-ov .we-pill.we-hot{border-color:#f0c674;box-shadow:0 0 0 1px rgba(240,198,116,.35)}"
   ].join("");
 
+  function qbarHtml() {
+    var h = "<div class='qbar'><span class='lb'>显示品质（点击屏蔽）</span>";
+    QUALITY.forEach(function (q) {
+      var on = tierVisible(q.t);
+      h += "<span class='qchip" + (on ? "" : " off") + "' data-tier='" + q.t + "' title='" +
+        (on ? "点击屏蔽" : "点击显示") + " " + q.cn + "'>" +
+        "<i class='dot' style='background:" + q.color + "'></i>" + q.cn + "</span>";
+    });
+    h += "<button class='mini we-qall' type='button'>全选</button>" +
+      "<button class='mini we-qhigh' type='button'>仅紫以上</button></div>";
+    return h;
+  }
+
   function build() {
     var root = document.createElement("div");
     root.id = "we-tool";
     root.innerHTML =
       "<style>" + css + "</style>" +
       "<div class='hd'><b>War Era工具</b><span class='sp'></span>" +
+      "<button class='btn we-new' type='button' style='display:none'>新版本</button>" +
       "<button class='btn we-refresh' type='button'>刷新</button>" +
       "<button class='btn we-toggle' type='button'>收起</button></div>" +
       "<div class='bd' style='display:none'>" +
       "<div class='meta'></div>" +
-      "<div class='st' style='margin-bottom:10px'>" +
+      "<div class='st' style='margin-bottom:4px'>" +
       "<label style='display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#e8e6e1;cursor:pointer'>" +
       "<input class='we-ov-toggle' type='checkbox'" + (state.overlay ? " checked" : "") + "> 在游戏战斗卡片上直接标门槛</label>" +
       "<span class='sp'></span>" +
@@ -168,8 +242,10 @@
       "<option value='round'" + (state.overlayPool === "round" ? " selected" : "") + ">回合池</option>" +
       "<option value='battle'" + (state.overlayPool === "battle" ? " selected" : "") + ">战斗池</option></select></label>" +
       "</div>" +
+      "<div class='qbar-host'></div>" +
       "<div class='sec scrap'></div>" +
       "<div class='sec ranks'></div>" +
+      "<div class='sec upd'></div>" +
       "<div class='err'></div>" +
       "</div>";
     (document.body || document.documentElement).appendChild(root);
@@ -178,6 +254,13 @@
 
   var root = null;
   function ensure() { if (!root) root = build(); return root; }
+
+  function renderQbar() {
+    if (!root) return;
+    var el = root.querySelector(".qbar-host");
+    var html = qbarHtml();
+    if (el._lastHtml !== html) { el._lastHtml = html; el.innerHTML = html; }
+  }
 
   /* ===================== 区块 A：废料价 × 白~红拆解价 ===================== */
   function unitPrice() {
@@ -194,7 +277,7 @@
       "<table><thead><tr><th>品质</th><th>满耐久废料</th><th>拆解价值</th><th>说明</th></tr></thead><tbody>";
     QUALITY.forEach(function (q) {
       var val = p > 0 ? q.scrap * p : null;
-      html += "<tr>" +
+      html += "<tr" + (tierVisible(q.t) ? "" : " style='opacity:.45'") + ">" +
         "<td><span class='q' style='background:" + q.bg + ";color:" + q.color + "'><i class='dot' style='background:" + q.color + "'></i>" +
         q.cn + "</span></td>" +
         "<td>" + q.scrap + "</td>" +
@@ -203,7 +286,7 @@
         "</tr>";
     });
     html += "</tbody></table>" +
-      "<div class='hint'>公式：满耐久拆解废料 = base + bonus（白 6 / 绿 18 / 蓝 54 / 紫 162 / 橙 486 / 红 1458）；拆解价值 = 废料数 × 废料买一价（卖废料按买一价即时成交，未计拆解能量）。可手动改单价覆盖。</div>";
+      "<div class='hint'>公式：满耐久拆解废料 = base + bonus（白 6 / 绿 18 / 蓝 54 / 紫 162 / 橙 486 / 红 1458）；拆解价值 = 废料数 × 废料买一价（卖废料按买一价即时成交，未计拆解能量）。可手动改单价覆盖；变灰品质表示已屏蔽（不影响拆解价计算）。</div>";
     box.innerHTML = html;
   }
 
@@ -223,7 +306,7 @@
       var pools = {};
       ["round", "battle"].forEach(function (pool) {
         var items = (byBP[bid + "|" + pool] || [])
-          .filter(function (it) { return (it.tier || 0) >= state.minTier; })
+          .filter(function (it) { return tierVisible(it.tier); })
           .sort(function (a, b) { return a.rank - b.rank; });
         pools[pool] = items;
       });
@@ -254,12 +337,6 @@
       "<span class='sub'>" + (state.loot ? "快照 " + fmtAge(state.loot.as_of) : "读取中…") + "</span></div>";
 
     var ctrl = "<div class='ctrl'>" +
-      "<label>品质 <select class='we-min-tier'>" +
-      "<option value='2'" + (state.minTier === 2 ? " selected" : "") + ">精良以上</option>" +
-      "<option value='3'" + (state.minTier === 3 ? " selected" : "") + ">稀有以上</option>" +
-      "<option value='4'" + (state.minTier === 4 ? " selected" : "") + ">史诗以上</option>" +
-      "<option value='5'" + (state.minTier === 5 ? " selected" : "") + ">传说以上</option>" +
-      "<option value='6'" + (state.minTier === 6 ? " selected" : "") + ">仅神话</option></select></label>" +
       "<label>池 <select class='we-pool'>" +
       "<option value='all'" + (state.pool === "all" ? " selected" : "") + ">全部</option>" +
       "<option value='round'" + (state.pool === "round" ? " selected" : "") + ">回合池</option>" +
@@ -289,7 +366,7 @@
 
     var html = head + ctrl;
     if (!cards.length) {
-      html += "<div class='empty'>当前没有符合品质的战斗（可调低品质门槛）</div>";
+      html += "<div class='empty'>当前没有符合所选品质的战斗（可在上方「显示品质」中勾选更多品质）</div>";
     } else {
       html += "<div class='rlist'>";
       var pools = state.pool === "all" ? ["round", "battle"] : [state.pool];
@@ -316,14 +393,14 @@
               "</span>";
           });
           html += "<div class='brow'><span class='pl'>" + (p === "round" ? "回合池" : "战斗池") + "</span>" +
-            (pills.length ? pills.join("") : "<span style='color:#5f6673'>该池暂无此品质名次</span>") + "</div>";
+            (pills.length ? pills.join("") : "<span style='color:#5f6673'>该池暂无所选品质名次</span>") + "</div>";
         });
         html += "</div>";
       });
       html += "</div>";
       if (total > cards.length) html += "<div class='hint'>共 " + total + " 场，显示前 " + cards.length + " 场</div>";
     }
-    html += "<div class='hint'>按伤害排名：胶囊数字＝要超过的伤害，超过第 N 名持有者的伤害即可顶替拿到该名次装备。<b>门槛最低</b>＝挑最容易拿到好装备的战斗。快照约每 3 分钟更新，他人继续输出会推高门槛。</div>";
+    html += "<div class='hint'>按伤害排名：胶囊数字＝要超过的伤害，超过第 N 名持有者的伤害即可顶替拿到该名次装备。<b>门槛最低</b>＝挑最容易拿到好装备的战斗。快照约每 3 分钟更新，他人继续输出会推高门槛。屏蔽品质同时作用于此列表与游戏卡片标注。</div>";
     box.innerHTML = html;
   }
   function fmtAge(asOf) {
@@ -331,6 +408,105 @@
     var s = Math.max(0, Math.round(Date.now() / 1000 - asOf));
     if (s < 60) return s + "秒前";
     return Math.round(s / 60) + "分前";
+  }
+
+  /* ===================== 区块 C：版本检测 / 手动·自动更新 ===================== */
+  function cmpVer(a, b) {
+    var x = String(a || "").replace(/^v/i, "").split(".").map(function (n) { return parseInt(n, 10) || 0; });
+    var y = String(b || "").replace(/^v/i, "").split(".").map(function (n) { return parseInt(n, 10) || 0; });
+    var len = Math.max(x.length, y.length);
+    for (var i = 0; i < len; i++) {
+      var d = (x[i] || 0) - (y[i] || 0);
+      if (d) return d > 0 ? 1 : -1;
+    }
+    return 0;
+  }
+  function renderUpdate() {
+    if (!root) return;
+    var box = root.querySelector(".upd");
+    var u = state.upd;
+    var status = "";
+    if (u.status === "checking") status = "检测中…";
+    else if (u.status === "error") status = "<span style='color:#e08a5a'>检测失败：" + esc(u.error) + "</span>";
+    else if (u.status === "ok") status = u.hasNew
+      ? "<span class='new'>发现新版本 v" + esc(u.latest) + "！</span>"
+      : "<span class='ok'>已是最新</span>" + (u.checkedAt ? " · " + fmtAge(u.checkedAt) : "");
+
+    var html = "<div class='st'><b>版本与更新</b><span class='sp'></span><span class='sub'>当前 <span class='ver'>v" + VERSION + "</span></span></div>" +
+      "<div class='ubar'>" +
+      "<span>最新：" + (u.latest ? "<span class='ver'>v" + esc(u.latest) + "</span>" : "—") + " " + status + "</span>" +
+      "<span class='sp'></span>" +
+      "<button class='btn we-check' type='button'" + (u.status === "checking" ? " disabled" : "") + ">检查更新</button>" +
+      "<button class='btn" + (u.hasNew ? " go" : "") + " we-doupdate' type='button'" + (u.hasNew ? "" : " disabled") + ">立即更新</button>" +
+      "</div>" +
+      "<div class='uchk'>" +
+      "<label><input class='we-autocheck' type='checkbox'" + (state.autoCheck ? " checked" : "") + "> 自动检查更新（定时）</label>" +
+      "<label><input class='we-autoinstall' type='checkbox'" + (state.autoInstall ? " checked" : "") + "> 发现新版自动打开更新页</label>" +
+      "</div>" +
+      "<div class='usrc'><span>更新源</span>" +
+      "<input class='we-updurl' type='text' value='" + esc(state.updateUrl) + "'>" +
+      "<button class='we-updreset' type='button'>默认</button></div>" +
+      "<div class='hint'>" +
+      "「检查更新」读取更新源脚本头的 @version 比对；「立即更新」打开安装页，由篡改猴确认安装（浏览器安全限制，脚本无法静默覆盖自身；勾选上方「自动打开更新页」即实现自动更新）。" +
+      "扩展版需重新加载扩展包。更新源可改为本地地址（如 http://127.0.0.1:8123/WarEra_ScrapArb.user.js）便于测试。</div>";
+    box.innerHTML = html;
+    var badge = root.querySelector(".we-new");
+    if (badge) badge.style.display = u.hasNew ? "" : "none";
+  }
+  function httpGetText(url) {
+    return new Promise(function (resolve, reject) {
+      if (typeof GM_xmlhttpRequest === "function") {
+        GM_xmlhttpRequest({
+          method: "GET",
+          url: url,
+          timeout: 20000,
+          onload: function (r) {
+            if (r.status < 200 || r.status >= 300) { reject(new Error("HTTP " + r.status)); return; }
+            resolve(r.responseText || "");
+          },
+          onerror: function (e) { reject(new Error((e && e.error) || "网络错误")); },
+          ontimeout: function () { reject(new Error("请求超时")); }
+        });
+      } else {
+        fetch(url, { cache: "no-store" }).then(function (r) {
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return r.text();
+        }).then(resolve, reject);
+      }
+    });
+  }
+  function checkUpdate(silent) {
+    if (state.upd.status === "checking") return;
+    state.upd.status = "checking";
+    state.upd.error = "";
+    renderUpdate();
+    var url = state.updateUrl + (state.updateUrl.indexOf("?") >= 0 ? "&" : "?") + "_=" + Date.now();
+    httpGetText(url).then(function (text) {
+      var m = /\/\/\s*@version\s+([0-9][0-9.]*)/i.exec(text || "");
+      if (!m) throw new Error("未找到 @version");
+      var latest = m[1];
+      state.upd.latest = latest;
+      state.upd.status = "ok";
+      state.upd.checkedAt = Math.round(Date.now() / 1000);
+      state.upd.hasNew = cmpVer(latest, VERSION) > 0;
+      renderUpdate();
+      // 检测到新版且开启自动更新：打开安装页（篡改猴确认一次）
+      if (state.upd.hasNew && state.autoInstall) doUpdate();
+    }).catch(function (e) {
+      state.upd.status = "error";
+      state.upd.error = e.message;
+      renderUpdate();
+      if (!silent) state.loadErr = "版本检测失败：" + e.message;
+    });
+  }
+  function doUpdate() {
+    if (!state.upd.hasNew) return;
+    var url = state.updateUrl;
+    try {
+      var w = window.open(url, "_blank");
+      if (!w) state.loadErr = "弹出窗口被浏览器拦截，请允许弹窗或手动打开更新源";
+    } catch (e) { state.loadErr = "无法打开更新页：" + e.message; }
+    renderMeta();
   }
 
   function renderMeta() {
@@ -343,6 +519,7 @@
       (state.scrapOverride ? " · 手动单价 <b>" + u.toFixed(3) + "</b>" : "") +
       (state.loot ? " · 战斗 <b>" + Object.keys(state.loot.battles || {}).length + "</b> 场" : "") +
       (state.overlay ? " · 已标 <b>" + state.injectedCount + "</b> 张卡片" : "") +
+      " · 显示 " + state.visTiers.length + "/6 品质" +
       (state.loading ? " · 更新中…" : "");
     if (el._lastHtml !== html) { el._lastHtml = html; el.innerHTML = html; }
     root.querySelector(".err").textContent = state.loadErr || "";
@@ -350,8 +527,10 @@
   function render() {
     if (!root || !state.open) return;
     renderMeta();
+    renderQbar();
     renderScrap();
     renderRanks();
+    renderUpdate();
   }
 
   /* ===================== 直接标注到游戏战斗卡片 ===================== */
@@ -406,7 +585,7 @@
   function minNeed(items, tier) {
     var m = Infinity;
     for (var i = 0; i < items.length; i++) {
-      if ((items[i].tier || 0) >= tier && items[i].need < m) m = items[i].need;
+      if ((items[i].tier || 0) === tier && items[i].need < m) m = items[i].need;
     }
     return isFinite(m) ? m : null;
   }
@@ -427,15 +606,16 @@
       var pools = {};
       ["round", "battle"].forEach(function (pool) {
         var items = byBP[bid + "|" + pool] || [];
-        pools[pool] = { t4: minNeed(items, 4), t5: minNeed(items, 5), t6: minNeed(items, 6) };
+        var pl = {};
+        QUALITY.forEach(function (q) { pl["t" + q.t] = minNeed(items, q.t); });
+        pools[pool] = pl;
       });
       var rec = { id: bid, key: key, ca: ca, cb: cb, round: b.round, pools: pools };
       ovById[bid] = rec;
       // 同一国家对若有多场，取门槛更低（更便宜）的一场
       var prev = ovMap[key];
-      if (!prev || (pools.round.t4 || Infinity) < (prev.pools.round.t4 || Infinity)) {
-        ovMap[key] = rec;
-      }
+      var a4 = pools.round.t4 || Infinity, p4 = (prev && prev.pools.round.t4) || Infinity;
+      if (!prev || a4 < p4) ovMap[key] = rec;
     });
   }
   // 卡片里可能不止两面国旗：玩家在该场有战斗指令时，卡片右上角会多出带本国旗的 #1/#2 徽章（BattleOrder）。
@@ -456,17 +636,14 @@
   }
   function overlayHtml(pl) {
     if (!pl) return "";
-    var defs = [
-      { t: 4, color: "#d8b6ff", name: "史诗" },
-      { t: 5, color: "#ffd09a", name: "传说" },
-      { t: 6, color: "#ffabc0", name: "神话" }
-    ];
+    var defs = QUALITY.filter(function (q) { return tierVisible(q.t); });
+    if (!defs.length) return "";
     var out = "<span class='we-ov-tag'>" + (state.overlayPool === "round" ? "回合池" : "战斗池") + "门槛</span>";
     defs.forEach(function (o) {
       var v = pl["t" + o.t];
-      out += "<span class='we-pill' title='超过此伤害即可拿到" + o.name + "或更好装备'>" +
+      out += "<span class='we-pill' title='超过此伤害即可拿到" + o.cn + "装备'>" +
         "<i class='we-d' style='background:" + o.color + "'></i>" +
-        "<span class='we-t'>" + o.name + "</span>" +
+        "<span class='we-t'>" + o.cn + "</span>" +
         "<span class='we-v'>" + (v != null ? fmtDmg(v) : "—") + "</span></span>";
     });
     return out;
@@ -507,6 +684,7 @@
         var mount = overlayMount(card);
         var row = mount.querySelector("[" + OV_ATTR + "]");
         var html = overlayHtml(pl);
+        if (!html) { if (row) row.remove(); continue; }
         if (row) {
           if (row.getAttribute("data-we-ov") !== battle.id || row.getAttribute("data-we-pool") !== state.overlayPool || row.innerHTML !== html) {
             row.setAttribute("data-we-ov", battle.id);
@@ -630,26 +808,58 @@
 
   function bind() {
     var r = root;
+    function toggleOpen() {
+      state.open = !state.open;
+      r.querySelector(".bd").style.display = state.open ? "" : "none";
+      r.querySelector(".we-toggle").textContent = state.open ? "收起" : "展开";
+      if (state.open) render();
+    }
     r.querySelector(".hd").addEventListener("click", function (e) {
       if (e.target.classList.contains("btn") || r.dataset.dragged === "1") return;
-      state.open = !state.open;
-      r.querySelector(".bd").style.display = state.open ? "" : "none";
-      r.querySelector(".we-toggle").textContent = state.open ? "收起" : "展开";
-      if (state.open) render();
+      toggleOpen();
     });
-    r.querySelector(".we-toggle").addEventListener("click", function () {
-      state.open = !state.open;
-      r.querySelector(".bd").style.display = state.open ? "" : "none";
-      r.querySelector(".we-toggle").textContent = state.open ? "收起" : "展开";
-      if (state.open) render();
+    r.querySelector(".we-toggle").addEventListener("click", toggleOpen);
+    r.querySelector(".we-new").addEventListener("click", function (e) {
+      e.stopPropagation();
+      state.open = true;
+      r.querySelector(".bd").style.display = "";
+      r.querySelector(".we-toggle").textContent = "收起";
+      render();
+      r.querySelector(".upd").scrollIntoView({ block: "nearest" });
     });
     r.querySelector(".we-refresh").addEventListener("click", refresh);
     r.querySelector(".we-ov-toggle").addEventListener("change", function (e) {
       state.overlay = e.target.checked;
+      savePrefs();
       injectOverlay();
     });
     r.querySelector(".we-ov-pool").addEventListener("change", function (e) {
       state.overlayPool = e.target.value;
+      savePrefs();
+      injectOverlay();
+    });
+    // 品质屏蔽条（点击切换 + 快捷按钮）
+    r.querySelector(".qbar-host").addEventListener("click", function (e) {
+      var t = e.target;
+      if (t.classList.contains("we-qall")) {
+        state.visTiers = [1, 2, 3, 4, 5, 6];
+      } else if (t.classList.contains("we-qhigh")) {
+        state.visTiers = [4, 5, 6];
+      } else {
+        var chip = t.closest ? t.closest(".qchip") : null;
+        if (!chip) return;
+        var tier = parseInt(chip.getAttribute("data-tier"), 10);
+        var idx = state.visTiers.indexOf(tier);
+        if (idx >= 0) {
+          if (state.visTiers.length === 1) return; // 至少保留一个可见品质
+          state.visTiers.splice(idx, 1);
+        } else {
+          state.visTiers.push(tier);
+          state.visTiers.sort(function (a, b) { return a - b; });
+        }
+      }
+      savePrefs();
+      render();
       injectOverlay();
     });
     r.querySelector(".scrap").addEventListener("change", function (e) {
@@ -659,13 +869,35 @@
     });
     r.querySelector(".ranks").addEventListener("change", function (e) {
       var t = e.target;
-      if (t.classList.contains("we-min-tier")) state.minTier = parseInt(t.value, 10) || 4;
-      else if (t.classList.contains("we-pool")) state.pool = t.value;
+      if (t.classList.contains("we-pool")) state.pool = t.value;
       else if (t.classList.contains("we-sort")) state.sort = t.value;
       else if (t.classList.contains("we-perpool")) { state.perPool = Math.min(20, Math.max(1, parseInt(t.value, 10) || 6)); t.value = state.perPool; }
       else if (t.classList.contains("we-maxb")) { state.maxBattles = Math.min(40, Math.max(1, parseInt(t.value, 10) || 12)); t.value = state.maxBattles; }
       else return;
       renderRanks();
+    });
+    // 版本更新区
+    r.querySelector(".upd").addEventListener("click", function (e) {
+      var t = e.target;
+      if (t.classList.contains("we-check")) checkUpdate(false);
+      else if (t.classList.contains("we-doupdate")) doUpdate();
+      else if (t.classList.contains("we-updreset")) {
+        state.updateUrl = DEFAULT_UPDATE_URL;
+        savePrefs();
+        renderUpdate();
+      }
+    });
+    r.querySelector(".upd").addEventListener("change", function (e) {
+      var t = e.target;
+      if (t.classList.contains("we-autocheck")) state.autoCheck = t.checked;
+      else if (t.classList.contains("we-autoinstall")) state.autoInstall = t.checked;
+      else if (t.classList.contains("we-updurl")) {
+        var v = (t.value || "").trim();
+        if (/^https?:\/\//i.test(v)) { state.updateUrl = v; state.upd.hasNew = false; state.upd.latest = ""; state.upd.status = "idle"; }
+        else { t.value = state.updateUrl; state.loadErr = "更新源需以 http:// 或 https:// 开头"; renderMeta(); }
+      } else return;
+      savePrefs();
+      renderUpdate();
     });
     setupDrag(r);
   }
@@ -687,4 +919,9 @@
   refresh();
   watchDom();
   setInterval(refresh, 180000);
+  // 自动版本检查：启动后 6 秒首次检测，之后每 30 分钟
+  if (state.autoCheck) {
+    setTimeout(function () { if (state.autoCheck) checkUpdate(true); }, 6000);
+    setInterval(function () { if (state.autoCheck) checkUpdate(true); }, 1800000);
+  }
 })();
