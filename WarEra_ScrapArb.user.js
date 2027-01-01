@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         War Era工具
 // @namespace    https://app.warera.io/
-// @version      2.4.0
-// @description  废料价换算拆解价、实时市场行情与金/PP收益排行、按输出能力推荐战斗场次、品质屏蔽与版本更新
+// @version      2.5.0
+// @description  废料价换算拆解价、实时市场行情与金/PP收益排行、按输出能力推荐战斗场次、绿~红全品质门槛与版本更新
 // @updateURL    https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @downloadURL  https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @match        https://app.warera.io/*
@@ -19,7 +19,7 @@
   "use strict";
 
   var CHANNEL = "war-era-tool";
-  var VERSION = "2.4.0";
+  var VERSION = "2.5.0";
   var DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js";
   var PREF_KEY = "we-tool-prefs-v1";
 
@@ -99,6 +99,10 @@
   var MARKET_CODES = ["scraps"].concat(Object.keys(MARKET_RAW)).concat(MARKET_PRODUCTS.map(function (p) { return p.code; }));
   var LOOT_CD_MS = 60000;
 
+  // 战利品池最低为精良（绿），没有普通（白）；默认显示 精良~神话 全部 5 个品质
+  var LOOT_TIERS = [2, 3, 4, 5, 6];
+  var PREFS_VER = 2;
+
   /* ===================== 偏好持久化 ===================== */
   function loadPrefs() {
     var p = {};
@@ -118,7 +122,8 @@
       myDmg: state.myDmg,
       dmgRatio: state.dmgRatio,
       sort: state.sort,
-      onlyEligible: state.onlyEligible
+      onlyEligible: state.onlyEligible,
+      prefsVer: PREFS_VER
     };
     try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch (e) {}
   }
@@ -126,10 +131,10 @@
   /* ===================== 状态 ===================== */
   var prefs = loadPrefs();
   function validTiers(arr) {
-    if (!Array.isArray(arr) || !arr.length) return [4, 5, 6];
+    if (!Array.isArray(arr) || !arr.length) return LOOT_TIERS.slice();
     var out = [];
     arr.forEach(function (t) { t = parseInt(t, 10); if (t >= 1 && t <= 6 && out.indexOf(t) < 0) out.push(t); });
-    return out.length ? out.sort(function (a, b) { return a - b; }) : [4, 5, 6];
+    return out.length ? out.sort(function (a, b) { return a - b; }) : LOOT_TIERS.slice();
   }
   var state = {
     scrapBuy: 0,
@@ -141,7 +146,8 @@
     loading: false,
     open: true,
     // 显示/屏蔽品质（可见品质集合；未包含即屏蔽）
-    visTiers: validTiers(prefs.visTiers),
+    // 旧版偏好（prefsVer<2）默认只显示紫以上，升级后改为默认显示绿~红全部品质
+    visTiers: prefs.prefsVer === PREFS_VER ? validTiers(prefs.visTiers) : LOOT_TIERS.slice(),
     // 名次→奖励 控件
     pool: "all",
     sort: ["smart", "need", "time", "round"].indexOf(prefs.sort) >= 0 ? prefs.sort : "smart",
@@ -288,6 +294,11 @@
     ".we-ov .we-pill .we-d{width:7px;height:7px;border-radius:50%;display:inline-block;box-shadow:0 0 0 1px rgba(255,255,255,.28)}",
     ".we-ov .we-pill .we-t{font-size:10px;font-weight:500;opacity:.85}",
     ".we-ov .we-pill .we-v{color:#f5d99b}",
+        ".we-ov.we-ov-dense{gap:3px}",
+    ".we-ov.we-ov-dense .we-ov-tag{font-size:9px;padding:1px 4px}",
+    ".we-ov.we-ov-dense .we-pill{padding:1px 5px;gap:3px;font-size:10px;border-radius:9px}",
+    ".we-ov.we-ov-dense .we-pill .we-t{font-size:9px}",
+    ".we-ov.we-ov-dense .we-pill .we-d{width:6px;height:6px}",
     ".we-ov .we-pill.we-hot{border-color:#f0c674;box-shadow:0 0 0 1px rgba(240,198,116,.35)}"
   ].join("");
 
@@ -295,12 +306,14 @@
     var h = "<div class='qbar'><span class='lb'>显示品质（点击屏蔽）</span>";
     QUALITY.forEach(function (q) {
       var on = tierVisible(q.t);
-      h += "<span class='qchip" + (on ? "" : " off") + "' data-tier='" + q.t + "' title='" +
-        (on ? "点击屏蔽" : "点击显示") + " " + q.cn + "'>" +
+      var tip = q.t === 1
+        ? "战利品池最低为精良（绿），普通只影响拆解价表高亮"
+        : (on ? "点击屏蔽" : "点击显示") + " " + q.cn + " 门槛";
+      h += "<span class='qchip" + (on ? "" : " off") + "' data-tier='" + q.t + "' title='" + tip + "'>" +
         "<i class='dot' style='background:" + q.color + "'></i>" + q.cn + "</span>";
     });
-    h += "<button class='mini we-qall' type='button'>全选</button>" +
-      "<button class='mini we-qhigh' type='button'>仅紫以上</button></div>";
+    h += "<button class='mini we-qall' type='button' title='显示全部战利品品质（绿~红）'>绿以上</button>" +
+      "<button class='mini we-qhigh' type='button' title='只显示史诗/传说/神话'>仅紫以上</button></div>";
     return h;
   }
 
@@ -689,7 +702,7 @@
       if (total > cards.length) html += "<div class='hint'>共 " + total + " 场，显示前 " + cards.length + " 场</div>";
       if (filteredOut && total) html += "<div class='hint'>已按「只看可打」隐藏 " + filteredOut + " 场。</div>";
     }
-    html += "<div class='hint'>按伤害排名：胶囊数字＝要超过的伤害，超过第 N 名持有者的伤害即可顶替拿到该名次装备。<b>推荐（可打·时间短）</b>：门槛 ≤ 你的输出 × 安全线 的「可打」场次排最前、按剩余时间从短到长；其余场次排在后面。绿色胶囊＝你当前输出能拿到的名次。快照约每 3 分钟更新，他人继续输出会推高门槛；临结算场次请多留余量。屏蔽品质同时作用于此列表与游戏卡片标注。</div>";
+    html += "<div class='hint'>按伤害排名：胶囊数字＝要超过的伤害，超过第 N 名持有者的伤害即可顶替拿到该名次装备。<b>推荐（可打·时间短）</b>：门槛 ≤ 你的输出 × 安全线 的「可打」场次排最前、按剩余时间从短到长；其余场次排在后面。绿色胶囊＝你当前输出能拿到的名次。默认同时显示绿(精良)~红(神话)各品质门槛。快照约每 3 分钟更新，他人继续输出会推高门槛；临结算场次请多留余量。屏蔽品质同时作用于此列表与游戏卡片标注。</div>";
     box.innerHTML = html;
   }
   function fmtAge(asOf) {
@@ -924,9 +937,16 @@
     }
     return null;
   }
+  function overlayVisibleDefs() {
+    // 战利品池只会出现 精良(2)~神话(6)，没有普通(1)
+    return QUALITY.filter(function (q) { return q.t >= 2 && tierVisible(q.t); });
+  }
+  function overlayRowClass() {
+    return overlayVisibleDefs().length >= 4 ? "we-ov we-ov-dense" : "we-ov";
+  }
   function overlayHtml(pl) {
     if (!pl) return "";
-    var defs = QUALITY.filter(function (q) { return tierVisible(q.t); });
+    var defs = overlayVisibleDefs();
     if (!defs.length) return "";
     var out = "<span class='we-ov-tag'>" + (state.overlayPool === "round" ? "回合池" : "战斗池") + "门槛</span>";
     var md = state.myDmg;
@@ -953,6 +973,11 @@
       ".we-ov .we-pill .we-d{width:7px;height:7px;border-radius:50%;display:inline-block;box-shadow:0 0 0 1px rgba(255,255,255,.28)}" +
       ".we-ov .we-pill .we-t{font-size:10px;font-weight:500;opacity:.85}" +
       ".we-ov .we-pill .we-v{color:#f5d99b}" +
+      ".we-ov.we-ov-dense{gap:3px}" +
+      ".we-ov.we-ov-dense .we-ov-tag{font-size:9px;padding:1px 4px}" +
+      ".we-ov.we-ov-dense .we-pill{padding:1px 5px;gap:3px;font-size:10px;border-radius:9px}" +
+      ".we-ov.we-ov-dense .we-pill .we-t{font-size:9px}" +
+      ".we-ov.we-ov-dense .we-pill .we-d{width:6px;height:6px}" +
       ".we-ov .we-pill.we-hot{border-color:#f0c674;box-shadow:0 0 0 1px rgba(240,198,116,.35)}";
     (document.head || document.documentElement).appendChild(s);
   }
@@ -980,17 +1005,19 @@
         var row = mount.querySelector("[" + OV_ATTR + "]");
         var html = overlayHtml(pl);
         if (!html) { if (row) row.remove(); continue; }
+        var rc = overlayRowClass();
         if (row) {
           if (row.getAttribute("data-we-ov") !== battle.id || row.getAttribute("data-we-pool") !== state.overlayPool || row.innerHTML !== html) {
             row.setAttribute("data-we-ov", battle.id);
             row.setAttribute("data-we-pool", state.overlayPool);
             row.innerHTML = html;
           }
+          if (row.className !== rc) row.className = rc;
         } else {
           row = document.createElement("div");
           row.setAttribute(OV_ATTR, battle.id);
           row.setAttribute("data-we-pool", state.overlayPool);
-          row.className = "we-ov";
+          row.className = rc;
           row.innerHTML = html;
           mount.appendChild(row);
         }
@@ -1182,7 +1209,7 @@
     r.querySelector(".qbar-host").addEventListener("click", function (e) {
       var t = e.target;
       if (t.classList.contains("we-qall")) {
-        state.visTiers = [1, 2, 3, 4, 5, 6];
+        state.visTiers = [2, 3, 4, 5, 6];
       } else if (t.classList.contains("we-qhigh")) {
         state.visTiers = [4, 5, 6];
       } else {
