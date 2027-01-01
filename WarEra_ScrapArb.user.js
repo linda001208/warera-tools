@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         War Era工具
 // @namespace    https://app.warera.io/
-// @version      2.2.0
-// @description  当前废料价对应白~红各品质拆解价，每场战斗名次→奖励，可屏蔽品质并检测/更新版本
+// @version      2.3.0
+// @description  当前废料价对应白~红各品质拆解价，按输出能力与剩余时间优先推荐战斗场次，可屏蔽品质、检测/更新版本
 // @updateURL    https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @downloadURL  https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js
 // @match        https://app.warera.io/*
@@ -19,7 +19,7 @@
   "use strict";
 
   var CHANNEL = "war-era-tool";
-  var VERSION = "2.2.0";
+  var VERSION = "2.3.0";
   var DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/linda001208/warera-tools/main/WarEra_ScrapArb.user.js";
   var PREF_KEY = "we-tool-prefs-v1";
 
@@ -82,7 +82,12 @@
       overlayPool: state.overlayPool,
       autoCheck: state.autoCheck,
       autoInstall: state.autoInstall,
-      updateUrl: state.updateUrl
+      updateUrl: state.updateUrl,
+      scrapOpen: state.scrapOpen,
+      myDmg: state.myDmg,
+      dmgRatio: state.dmgRatio,
+      sort: state.sort,
+      onlyEligible: state.onlyEligible
     };
     try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch (e) {}
   }
@@ -108,9 +113,15 @@
     visTiers: validTiers(prefs.visTiers),
     // 名次→奖励 控件
     pool: "all",
-    sort: "need",
+    sort: ["smart", "need", "time", "round"].indexOf(prefs.sort) >= 0 ? prefs.sort : "smart",
     perPool: 6,
     maxBattles: 12,
+    // 我的输出能力与安全线（门槛 ≤ 输出 × 安全线 视为「明显低于输出」）
+    myDmg: (typeof prefs.myDmg === "number" && isFinite(prefs.myDmg) && prefs.myDmg > 0) ? Math.round(prefs.myDmg) : 0,
+    dmgRatio: (typeof prefs.dmgRatio === "number" && prefs.dmgRatio >= 0.3 && prefs.dmgRatio <= 0.95) ? prefs.dmgRatio : 0.7,
+    onlyEligible: prefs.onlyEligible === true,
+    // 废料区是否展开（可独立收起）
+    scrapOpen: prefs.scrapOpen !== false,
     // 直接标注到游戏卡片
     overlay: prefs.overlay !== false,
     overlayPool: prefs.overlayPool === "battle" ? "battle" : "round",
@@ -197,6 +208,18 @@
     "#we-tool .rank .nm{font-weight:600;color:#e8e6e1}",
     "#we-tool .rank .dmg{color:#f0c674}",
     "#we-tool .rank .val{color:#7d8593;font-size:10px}",
+    "#we-tool .rank.hit{border-color:#3f9468;background:#1b3025}",
+    "#we-tool .etag{display:inline-block;padding:1px 6px;border-radius:9px;font-size:10.5px;font-weight:600;white-space:nowrap}",
+    "#we-tool .etag.ok{background:#1d3a2c;color:#8fe6b8;border:1px solid #2f7a55}",
+    "#we-tool .etag.warn{background:#3d3016;color:#f0c674;border:1px solid #7a5c24}",
+    "#we-tool .etag.bad{background:#3a2420;color:#e8a08a;border:1px solid #6b3a30}",
+    "#we-tool .bcard.no{opacity:.78}",
+    /* 废料区可单独收起 */
+    "#we-tool .scrap-hd{cursor:pointer}",
+    "#we-tool .scrap-hd.collapsed{margin-bottom:0}",
+    "#we-tool .scrap-hd .mini{background:#2a303b;border:1px solid #3d4350;color:#a9b0bd;border-radius:5px;padding:1px 6px;font-size:11px;cursor:pointer;line-height:1.35}",
+    "#we-tool .scrap-hd .mini:hover{background:#363e4c}",
+    "#we-tool .ctrl input[type=checkbox]{margin:0 2px 0 0;vertical-align:middle}",
     "#we-tool .empty{color:#8b93a3;text-align:center;padding:16px 6px}",
     "#we-tool .hint{color:#7d8593;font-size:11px;line-height:1.5;margin-top:6px}",
     "#we-tool .err{color:#e08a5a;font-size:11px;margin-top:5px}",
@@ -271,22 +294,29 @@
     if (!root) return;
     var box = root.querySelector(".scrap");
     var p = unitPrice();
-    var html = "<div class='st'><b>废料价 → 各品质拆解价</b><span class='sp'></span>" +
+    var open = state.scrapOpen;
+    var html = "<div class='st scrap-hd" + (open ? "" : " collapsed") + "'>" +
+      "<button class='mini we-scrap-toggle' type='button' title='" + (open ? "收起废料区" : "展开废料区") + "'>" + (open ? "▾" : "▸") + "</button>" +
+      "<b>废料价 → 各品质拆解价</b>" +
+      (!open ? "<span class='sub'>废料 " + (p > 0 ? p.toFixed(3) : "—") + " 金 · 点击展开</span>" : "") +
+      "<span class='sp'></span>" +
       "<label style='font-size:11.5px;color:#a9b0bd'>废料单价 <input class='we-price' type='number' step='0.001' placeholder='自动' value='" +
-      (state.scrapOverride != null ? state.scrapOverride : "") + "' style='width:62px;background:#262a32;border:1px solid #3d4350;color:#e8e6e1;border-radius:5px;padding:2px 5px;font-size:11.5px'></label></div>" +
-      "<table><thead><tr><th>品质</th><th>满耐久废料</th><th>拆解价值</th><th>说明</th></tr></thead><tbody>";
-    QUALITY.forEach(function (q) {
-      var val = p > 0 ? q.scrap * p : null;
-      html += "<tr" + (tierVisible(q.t) ? "" : " style='opacity:.45'") + ">" +
-        "<td><span class='q' style='background:" + q.bg + ";color:" + q.color + "'><i class='dot' style='background:" + q.color + "'></i>" +
-        q.cn + "</span></td>" +
-        "<td>" + q.scrap + "</td>" +
-        "<td class='gold'>" + (val != null ? val.toFixed(3) + " 金" : "—") + "</td>" +
-        "<td style='color:#7d8593;font-size:11px'>" + q.en + "</td>" +
-        "</tr>";
-    });
-    html += "</tbody></table>" +
-      "<div class='hint'>公式：满耐久拆解废料 = base + bonus（白 6 / 绿 18 / 蓝 54 / 紫 162 / 橙 486 / 红 1458）；拆解价值 = 废料数 × 废料买一价（卖废料按买一价即时成交，未计拆解能量）。可手动改单价覆盖；变灰品质表示已屏蔽（不影响拆解价计算）。</div>";
+      (state.scrapOverride != null ? state.scrapOverride : "") + "' style='width:62px;background:#262a32;border:1px solid #3d4350;color:#e8e6e1;border-radius:5px;padding:2px 5px;font-size:11.5px'></label></div>";
+    if (open) {
+      html += "<table><thead><tr><th>品质</th><th>满耐久废料</th><th>拆解价值</th><th>说明</th></tr></thead><tbody>";
+      QUALITY.forEach(function (q) {
+        var val = p > 0 ? q.scrap * p : null;
+        html += "<tr" + (tierVisible(q.t) ? "" : " style='opacity:.45'") + ">" +
+          "<td><span class='q' style='background:" + q.bg + ";color:" + q.color + "'><i class='dot' style='background:" + q.color + "'></i>" +
+          q.cn + "</span></td>" +
+          "<td>" + q.scrap + "</td>" +
+          "<td class='gold'>" + (val != null ? val.toFixed(3) + " 金" : "—") + "</td>" +
+          "<td style='color:#7d8593;font-size:11px'>" + q.en + "</td>" +
+          "</tr>";
+      });
+      html += "</tbody></table>" +
+        "<div class='hint'>公式：满耐久拆解废料 = base + bonus（白 6 / 绿 18 / 蓝 54 / 紫 162 / 橙 486 / 红 1458）；拆解价值 = 废料数 × 废料买一价（卖废料按买一价即时成交，未计拆解能量）。可手动改单价覆盖；变灰品质表示已屏蔽（不影响拆解价计算）。点击标题栏或 ▾ 可单独收起本区。</div>";
+    }
     box.innerHTML = html;
   }
 
@@ -336,18 +366,33 @@
     var head = "<div class='st'><b>各场战斗 · 名次 → 奖励</b><span class='sp'></span>" +
       "<span class='sub'>" + (state.loot ? "快照 " + fmtAge(state.loot.as_of) : "读取中…") + "</span></div>";
 
+    var ratioOpts = [0.5, 0.6, 0.7, 0.8].map(function (r) {
+      var v = Math.round(r * 100);
+      return "<option value='" + r + "'" + (Math.abs(state.dmgRatio - r) < 0.001 ? " selected" : "") + ">" + v + "%</option>";
+    }).join("");
     var ctrl = "<div class='ctrl'>" +
       "<label>池 <select class='we-pool'>" +
       "<option value='all'" + (state.pool === "all" ? " selected" : "") + ">全部</option>" +
       "<option value='round'" + (state.pool === "round" ? " selected" : "") + ">回合池</option>" +
       "<option value='battle'" + (state.pool === "battle" ? " selected" : "") + ">战斗池</option></select></label>" +
       "<label>排序 <select class='we-sort'>" +
+      "<option value='smart'" + (state.sort === "smart" ? " selected" : "") + ">推荐（可打·时间短）</option>" +
       "<option value='need'" + (state.sort === "need" ? " selected" : "") + ">门槛最低</option>" +
       "<option value='time'" + (state.sort === "time" ? " selected" : "") + ">最快结算</option>" +
       "<option value='round'" + (state.sort === "round" ? " selected" : "") + ">回合靠前</option></select></label>" +
       "<label>每池 <input class='we-perpool' type='number' min='1' max='20' value='" + state.perPool + "'></label>" +
       "<label>场次 <input class='we-maxb' type='number' min='1' max='40' value='" + state.maxBattles + "'></label>" +
-      "</div>";
+      "</div>" +
+      "<div class='ctrl'>" +
+      "<label title='你打算在该池打出的累计伤害，用来判断门槛是否明显低于你的输出'>我的输出 <input class='we-mydmg' type='number' min='0' step='1000' placeholder='如 500000' value='" +
+      (state.myDmg > 0 ? state.myDmg : "") + "'> 伤害</label>" +
+      "<label title='只把门槛不超过输出的该比例的场次算作「明显低于输出」'>安全线 <select class='we-ratio'>" + ratioOpts + "</select></label>" +
+      "<label title='只显示门槛明显低于输出的场次'><input class='we-onlyelig' type='checkbox'" + (state.onlyEligible ? " checked" : "") + "> 只看可打</label>" +
+      "<span class='sub' style='color:#8b93a3'>" +
+      (state.myDmg > 0
+        ? "输出 " + fmtDmg(state.myDmg) + " · 门槛 ≤ " + fmtDmg(state.myDmg * state.dmgRatio) + " 算可打"
+        : "填写输出后，自动把门槛明显低于输出的短时场次排最前") +
+      "</span></div>";
 
     if (state.lootError) {
       box.innerHTML = head + "<div class='err'>战斗快照读取失败：" + state.lootError + "（点「刷新」重试）</div>";
@@ -358,7 +403,36 @@
       return;
     }
     var cards = battleCards().filter(function (c) { return isFinite(c.keyNeed); });
-    if (state.sort === "time") cards.sort(function (a, b) { return a.left - b.left; });
+    var md = state.myDmg;
+    var limit = md > 0 ? md * state.dmgRatio : 0;
+    cards.forEach(function (c) {
+      c.pct = md > 0 ? c.keyNeed / md : null;
+      c.ended = c.left <= 0;
+      c.ok = md > 0 && !c.ended && c.keyNeed <= limit;
+      c.near = md > 0 && !c.ended && !c.ok && c.keyNeed <= md;
+    });
+    var filteredOut = 0;
+    if (state.onlyEligible && md > 0) {
+      var before = cards.length;
+      cards = cards.filter(function (c) { return c.ok; });
+      filteredOut = before - cards.length;
+    }
+    if (state.sort === "smart") {
+      if (md > 0) {
+        cards.sort(function (a, b) {
+          if (a.ok !== b.ok) return a.ok ? -1 : 1;
+          if (a.ended !== b.ended) return a.ended ? 1 : -1;
+          if (a.ok) return a.left - b.left || a.keyNeed - b.keyNeed; // 可打的：剩余时间越短越靠前
+          return a.pct - b.pct || a.left - b.left;                   // 其余：离输出线越近越靠前
+        });
+      } else {
+        // 未填输出时退化为按剩余时间从短到长（已结束的排最后）
+        cards.sort(function (a, b) {
+          if (a.ended !== b.ended) return a.ended ? 1 : -1;
+          return a.left - b.left || a.keyNeed - b.keyNeed;
+        });
+      }
+    } else if (state.sort === "time") cards.sort(function (a, b) { return a.left - b.left; });
     else if (state.sort === "round") cards.sort(function (a, b) { return a.round - b.round || a.keyNeed - b.keyNeed; });
     else cards.sort(function (a, b) { return a.keyNeed - b.keyNeed; });
     var total = cards.length;
@@ -366,25 +440,43 @@
 
     var html = head + ctrl;
     if (!cards.length) {
-      html += "<div class='empty'>当前没有符合所选品质的战斗（可在上方「显示品质」中勾选更多品质）</div>";
+      html += "<div class='empty'>" + (filteredOut
+        ? "没有门槛 ≤ 输出 × " + Math.round(state.dmgRatio * 100) + "% 的场次（已隐藏 " + filteredOut + " 场；可提高输出、调整安全线或取消「只看可打」）"
+        : "当前没有符合所选品质的战斗（可在上方「显示品质」中勾选更多品质）") + "</div>";
     } else {
       html += "<div class='rlist'>";
       var pools = state.pool === "all" ? ["round", "battle"] : [state.pool];
       cards.forEach(function (c) {
-        html += "<div class='bcard'><div class='bhd'>" +
+        var cls = "bcard" + (md > 0 && !c.ok ? " no" : "");
+        var etag = "";
+        if (md > 0) {
+          var pct = Math.round(c.pct * 100);
+          if (c.ok) {
+            etag = "<span class='etag ok' title='门槛 " + fmtDmg(c.keyNeed) + " ≤ 输出 " + fmtDmg(md) + " × " + Math.round(state.dmgRatio * 100) + "%，且尚未结束'>可打 · 门槛 " + pct + "%</span>";
+          } else if (c.ended) {
+            etag = "<span class='etag bad'>已结束</span>";
+          } else if (c.near) {
+            etag = "<span class='etag warn' title='门槛 " + fmtDmg(c.keyNeed) + " 接近输出 " + fmtDmg(md) + "，余量不足'>余量不足 · 门槛 " + pct + "%</span>";
+          } else {
+            etag = "<span class='etag bad' title='门槛 " + fmtDmg(c.keyNeed) + " 高于输出 " + fmtDmg(md) + "'>超出输出 · 门槛 " + pct + "%</span>";
+          }
+        }
+        html += "<div class='" + cls + "'><div class='bhd'>" +
           "<span class='flag'>" + flagEmoji(c.attacker.code) + "</span>" + esc(c.attacker.name || "?") +
           " <span class='vs'>vs</span> " +
           "<span class='flag'>" + flagEmoji(c.defender.code) + "</span>" + esc(c.defender.name || "?") +
-          "<span class='rd-tag'>R" + c.round + "</span>" +
+          "<span class='rd-tag'>R" + c.round + "</span>" + etag +
           "<span class='tm'>剩 " + fmtLeft(c.left) + "</span></div>";
         pools.forEach(function (p) {
           var items = (c.pools[p] || []).slice(0, state.perPool);
           var pills = items.map(function (it) {
             var q = qual(it.tier);
+            var hit = md > 0 && !c.ended && it.need <= limit;
             var tip = "第 " + it.rank + " 名 · " + q.cn + " " + itemLabel(it.code) +
               " · 超过 " + (it.holder_damage || 0).toLocaleString() + " 伤害即可拿到" +
-              (it.value != null ? " · 市场价值 " + it.value + " 金" : "");
-            return "<span class='rank' title='" + esc(tip) + "'>" +
+              (it.value != null ? " · 市场价值 " + it.value + " 金" : "") +
+              (hit ? " · 在你输出内" : "");
+            return "<span class='rank" + (hit ? " hit" : "") + "' title='" + esc(tip) + "'>" +
               "<span class='rk'>#" + it.rank + "</span>" +
               "<i class='dot' style='background:" + q.color + "'></i>" +
               "<span class='nm'>" + q.cn + " " + itemLabel(it.code) + "</span>" +
@@ -399,8 +491,9 @@
       });
       html += "</div>";
       if (total > cards.length) html += "<div class='hint'>共 " + total + " 场，显示前 " + cards.length + " 场</div>";
+      if (filteredOut && total) html += "<div class='hint'>已按「只看可打」隐藏 " + filteredOut + " 场。</div>";
     }
-    html += "<div class='hint'>按伤害排名：胶囊数字＝要超过的伤害，超过第 N 名持有者的伤害即可顶替拿到该名次装备。<b>门槛最低</b>＝挑最容易拿到好装备的战斗。快照约每 3 分钟更新，他人继续输出会推高门槛。屏蔽品质同时作用于此列表与游戏卡片标注。</div>";
+    html += "<div class='hint'>按伤害排名：胶囊数字＝要超过的伤害，超过第 N 名持有者的伤害即可顶替拿到该名次装备。<b>推荐（可打·时间短）</b>：门槛 ≤ 你的输出 × 安全线 的「可打」场次排最前、按剩余时间从短到长；其余场次排在后面。绿色胶囊＝你当前输出能拿到的名次。快照约每 3 分钟更新，他人继续输出会推高门槛；临结算场次请多留余量。屏蔽品质同时作用于此列表与游戏卡片标注。</div>";
     box.innerHTML = html;
   }
   function fmtAge(asOf) {
@@ -639,9 +732,13 @@
     var defs = QUALITY.filter(function (q) { return tierVisible(q.t); });
     if (!defs.length) return "";
     var out = "<span class='we-ov-tag'>" + (state.overlayPool === "round" ? "回合池" : "战斗池") + "门槛</span>";
+    var md = state.myDmg;
+    var limit = md > 0 ? md * state.dmgRatio : 0;
     defs.forEach(function (o) {
       var v = pl["t" + o.t];
-      out += "<span class='we-pill' title='超过此伤害即可拿到" + o.cn + "装备'>" +
+      var hot = md > 0 && v != null && v <= limit;
+      out += "<span class='we-pill" + (hot ? " we-hot" : "") + "' title='超过此伤害即可拿到" + o.cn + "装备" +
+        (hot ? " · 在你输出内" : "") + "'>" +
         "<i class='we-d' style='background:" + o.color + "'></i>" +
         "<span class='we-t'>" + o.cn + "</span>" +
         "<span class='we-v'>" + (v != null ? fmtDmg(v) : "—") + "</span></span>";
@@ -658,7 +755,8 @@
       ".we-ov .we-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:11px;font-size:11px;font-weight:600;white-space:nowrap;border:1px solid rgba(255,255,255,.14);background:#232730;color:#f0eee9;font-variant-numeric:tabular-nums}" +
       ".we-ov .we-pill .we-d{width:7px;height:7px;border-radius:50%;display:inline-block;box-shadow:0 0 0 1px rgba(255,255,255,.28)}" +
       ".we-ov .we-pill .we-t{font-size:10px;font-weight:500;opacity:.85}" +
-      ".we-ov .we-pill .we-v{color:#f5d99b}";
+      ".we-ov .we-pill .we-v{color:#f5d99b}" +
+      ".we-ov .we-pill.we-hot{border-color:#f0c674;box-shadow:0 0 0 1px rgba(240,198,116,.35)}";
     (document.head || document.documentElement).appendChild(s);
   }
   function injectOverlay() {
@@ -867,12 +965,33 @@
       state.scrapOverride = e.target.value === "" ? null : parseFloat(e.target.value);
       render();
     });
+    // 废料区单独收起/展开（点标题栏或箭头；点输入框不触发）
+    r.querySelector(".scrap").addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || !t.closest || !t.closest(".scrap-hd")) return;
+      if (t.closest("label") || t.closest("input")) return;
+      state.scrapOpen = !state.scrapOpen;
+      savePrefs();
+      renderScrap();
+    });
     r.querySelector(".ranks").addEventListener("change", function (e) {
       var t = e.target;
       if (t.classList.contains("we-pool")) state.pool = t.value;
-      else if (t.classList.contains("we-sort")) state.sort = t.value;
+      else if (t.classList.contains("we-sort")) { state.sort = t.value; savePrefs(); }
       else if (t.classList.contains("we-perpool")) { state.perPool = Math.min(20, Math.max(1, parseInt(t.value, 10) || 6)); t.value = state.perPool; }
       else if (t.classList.contains("we-maxb")) { state.maxBattles = Math.min(40, Math.max(1, parseInt(t.value, 10) || 12)); t.value = state.maxBattles; }
+      else if (t.classList.contains("we-mydmg")) {
+        var v = parseFloat(t.value);
+        state.myDmg = isFinite(v) && v > 0 ? Math.min(1e12, Math.round(v)) : 0;
+        t.value = state.myDmg > 0 ? state.myDmg : "";
+        savePrefs();
+        injectOverlay();
+      } else if (t.classList.contains("we-ratio")) {
+        var rr = parseFloat(t.value);
+        state.dmgRatio = isFinite(rr) && rr >= 0.3 && rr <= 0.95 ? rr : 0.7;
+        savePrefs();
+        injectOverlay();
+      } else if (t.classList.contains("we-onlyelig")) { state.onlyEligible = t.checked; savePrefs(); }
       else return;
       renderRanks();
     });
